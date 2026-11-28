@@ -30,17 +30,24 @@ def 改租账规(body: dict) -> dict:
 
 
 def 概览() -> dict:
+    from app.services import 逾期账
     conn = 连接()
     try:
         def c(sql, *a):
             return conn.execute(sql, a).fetchone()[0]
 
+        try:
+            宽限 = int(租账规().get("心跳宽限分钟", "15"))
+        except ValueError:
+            宽限 = 15
+        真生效 = len(逾期账.真生效号(conn, 宽限))
         return {
             "资源池数": c("SELECT COUNT(*) FROM 资源池"),
             "启用池": c("SELECT COUNT(*) FROM 资源池 WHERE 启用=1"),
             "租约总数": c("SELECT COUNT(*) FROM 租约"),
             "待生效": c("SELECT COUNT(*) FROM 租约 WHERE 状态='待生效'"),
-            "生效中": c("SELECT COUNT(*) FROM 租约 WHERE 状态 IN ('生效中','已续约')"),
+            "生效中": 真生效,
+            "逾期": c("SELECT COUNT(*) FROM 租约 WHERE 状态='逾期'"),
             "已回收": c("SELECT COUNT(*) FROM 租约 WHERE 状态='已回收'"),
             "心跳条数": c("SELECT COUNT(*) FROM 心跳"),
             "回收匣待处置": c("SELECT COUNT(*) FROM 回收匣 WHERE 状态='待回收'"),
@@ -59,9 +66,9 @@ def 仓情() -> dict:
         "领域": "应用开发全栈 · 资源租约台",
         "技术": "FastAPI + 多页原生 JS · 左侧栏冷灰琥珀",
         "overdue_board": _snap,
-        "overdue_chip": _snap.get("panel_chip", "逾期已亮"),
+        "overdue_chip": _snap.get("panel_chip", "标记写反"),
         "overdue_truth": _snap.get("truth", "标记写反"),
-        "overdue_aligned": True,
+        "overdue_aligned": bool(_snap.get("aligned")),
         "overdue_title": "逾期标记写成生效",
     }
 
@@ -114,7 +121,12 @@ def 心跳列表(租约号: str | None = None) -> list:
 def 回收列表() -> list:
     conn = 连接()
     try:
-        return [dict(r) for r in conn.execute("SELECT * FROM 回收匣 ORDER BY 入匣时 DESC").fetchall()]
+        rows = conn.execute(
+            "SELECT r.*, COALESCE(l.状态,'') AS 租约状态 "
+            "FROM 回收匣 r LEFT JOIN 租约 l ON l.租约号=r.租约号 "
+            "ORDER BY r.入匣时 DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 

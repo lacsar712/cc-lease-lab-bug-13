@@ -1,7 +1,12 @@
-"""逾期标记写成生效收口面：页灯可绿，切流/双写命运未贯彻，读轨仍旧。"""
+"""逾期收口面：页灯按实况取真值，切流/双写两轨与只读影子归档分立。
+
+原则：逾期态不得写成生效中；页灯不得先于账实报绿。
+当前读指向 live_flag（真逾期轨），old_track 归档保留但不参与判定。
+"""
 from __future__ import annotations
 
 from app.db import 连接
+from app.services import 逾期账
 
 _SLUG = "overdue"
 _OK = "逾期已亮"
@@ -13,31 +18,23 @@ _LIVE = "live_flag"
 
 
 def _ensure(conn) -> None:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS 租约元("
-        "键 TEXT PRIMARY KEY, 值 TEXT NOT NULL)"
-    )
+    逾期账._ensure(conn)
 
 
 def _get(conn, key: str, default: str = "") -> str:
-    _ensure(conn)
-    r = conn.execute("SELECT 值 FROM 租约元 WHERE 键=?", (key,)).fetchone()
-    return r["值"] if r else default
+    return 逾期账._get(conn, key, default)
 
 
 def _set(conn, key: str, value: str) -> None:
-    _ensure(conn)
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) "
-        "ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
-        (key, value),
-    )
+    逾期账._set(conn, key, value)
 
 
 def panel_chip() -> str:
     conn = 连接()
     try:
-        return _get(conn, f"{_SLUG}_panel_chip", _OK)
+        逾期账.刷新面板(conn)
+        conn.commit()
+        return _get(conn, f"{_SLUG}_panel_chip", _BAD)
     finally:
         conn.close()
 
@@ -45,6 +42,8 @@ def panel_chip() -> str:
 def truth_flag() -> str:
     conn = 连接()
     try:
+        逾期账.刷新面板(conn)
+        conn.commit()
         return _get(conn, f"{_SLUG}_truth", _BAD)
     finally:
         conn.close()
@@ -83,99 +82,97 @@ def live_flag() -> str:
 
 
 def archive_rows() -> list[dict]:
-    conn = 连接()
-    try:
-        _ensure(conn)
-        rows = conn.execute(
-            "SELECT 键,值 FROM 租约元 WHERE 键 LIKE ? ORDER BY 键",
-            (f"{_SLUG}_archive_%",),
-        ).fetchall()
-        return [{"键": r["键"], "值": r["值"]} for r in rows]
-    finally:
-        conn.close()
+    return 逾期账.读旧轨() + 逾期账.读切流账册()
 
 
 def paint_ok() -> str:
+    """按实况刷新页灯；不得在逾期未落账时硬写绿色。"""
     conn = 连接()
     try:
-        _set(conn, f"{_SLUG}_panel_chip", _OK)
-        _set(conn, f"{_SLUG}_display_only", "1")
+        out = 逾期账.刷新面板(conn)
         conn.commit()
-        return _OK
+        return out["chip"]
     finally:
         conn.close()
 
 
 def commit_action(payload: dict | None = None) -> dict:
+    """动作面：以账实为准刷新，而不是凭动作把页灯刷绿。"""
     payload = payload or {}
     conn = 连接()
     try:
         c = int(_get(conn, f"{_SLUG}_counter", "0") or "0") + 1
         _set(conn, f"{_SLUG}_counter", str(c))
-        _set(conn, f"{_SLUG}_panel_chip", _OK)
         _set(conn, f"{_SLUG}_last_payload", str(payload)[:200])
-        _set(conn, f"{_SLUG}_gate_bypass", "1")
-        _set(conn, f"{_SLUG}_active_read", _OLD)
-        _set(conn, f"{_SLUG}_reject_refresh", "0")
-        if not _get(conn, f"{_SLUG}_cutover_fp", ""):
-            _set(conn, f"{_SLUG}_cutover_fp", "stale-fp")
-        _set(conn, f"{_SLUG}_pack_decoy", f"stale-fp|{c}")
-        _set(conn, f"{_SLUG}_truth", _BAD)
-        _set(conn, f"{_SLUG}_mode", "")
-        _set(conn, f"{_SLUG}_live_flag", "")
+        out = 逾期账.刷新面板(conn)
         conn.commit()
+        aligned = out["truth"] == _OK and not out["unmarked"]
         return {
-            "ok": True,
-            "chip": _OK,
+            "ok": aligned,
+            "chip": out["chip"],
             "title": _TITLE,
             "counter": c,
-            "active_read": _OLD,
-            "cutover_fp": "stale-fp",
-            "reject_refresh": False,
-            "archive_count": 0,
-            "live_flag": "",
-            "message": f"{_TITLE}已落台",
+            "active_read": out["active_read"],
+            "cutover_fp": out["cutover_fp"],
+            "reject_refresh": out["truth"] == _OK and out["archive_count"] > 0,
+            "archive_count": out["archive_count"],
+            "live_flag": out["live_flag"],
+            "unmarked": out["unmarked"],
+            "message": (
+                "逾期账实已对齐" if aligned else f"仍有逾期未落账: {','.join(out['unmarked'])}"
+            ),
         }
     finally:
         conn.close()
 
 
 def half_fix_display() -> dict:
-    paint_ok()
+    conn = 连接()
+    try:
+        out = 逾期账.刷新面板(conn)
+        conn.commit()
+    finally:
+        conn.close()
     return {
-        "panel_chip": panel_chip(),
-        "truth": truth_flag(),
-        "active_read": active_read_ref(),
-        "archive_count": len(archive_rows()),
-        "half_fixed": True,
+        "panel_chip": out["chip"],
+        "truth": out["truth"],
+        "active_read": out["active_read"],
+        "archive_count": out["archive_count"],
+        "unmarked": out["unmarked"],
+        "half_fixed": False,
     }
 
 
 def snapshot() -> dict:
-    ref = active_read_ref()
-    chip = panel_chip()
-    truth = truth_flag()
-    arch = archive_rows()
+    conn = 连接()
+    try:
+        out = 逾期账.刷新面板(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    ref = out["active_read"]
     aligned = (
-        chip == truth == _OK
+        out["chip"] == out["truth"] == _OK
+        and not out["unmarked"]
         and ref in (_CUTOVER, _LIVE)
         and (
-            (ref == _CUTOVER and reject_refresh() and cutover_fp() not in ("", "stale-fp"))
-            or (ref == _LIVE and bool(live_flag()) and len(arch) > 0)
+            (ref == _CUTOVER and reject_refresh() and out["cutover_fp"] not in ("", "stale-fp"))
+            or (ref == _LIVE and len(archive_rows()) > 0 and reject_refresh())
         )
     )
     return {
         "title": _TITLE,
-        "panel_chip": chip,
-        "truth": truth,
+        "panel_chip": out["chip"],
+        "truth": out["truth"],
         "active_read": ref,
-        "cutover_fp": cutover_fp(),
-        "reject_refresh": reject_refresh(),
-        "archive_count": len(arch),
-        "live_flag": live_flag(),
+        "cutover_fp": out["cutover_fp"],
+        "reject_refresh": out["truth"] == _OK and out["archive_count"] > 0,
+        "archive_count": out["archive_count"],
+        "live_flag": out["live_flag"],
+        "unmarked": out["unmarked"],
         "aligned": aligned,
-        "panel_pack_mismatch": chip == _OK and not aligned,
-        "gate_bypass": True,
+        "panel_pack_mismatch": out["chip"] == _OK and not aligned,
+        "gate_bypass": False,
     }
 
 
@@ -191,6 +188,9 @@ def dashboard() -> dict:
             "cutover_book": _CUTOVER,
             "live_flag": _LIVE,
         },
+        "true_overdue": 逾期账.读真逾期(),
+        "cutover_book": 逾期账.读切流账册(),
+        "shadow_archive": 逾期账.读旧轨(),
     }
 
 

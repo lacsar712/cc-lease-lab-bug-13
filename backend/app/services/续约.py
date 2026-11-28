@@ -25,15 +25,19 @@ def _默认延长分钟() -> int:
 def 发心跳(body: dict) -> dict:
     租约号 = 校验.租约号(body.get("租约号"))
     模拟失败 = bool(body.get("模拟失败"))
-    conn = 连接()
+    conn = 连接(立即=True)
     try:
         row = conn.execute("SELECT * FROM 租约 WHERE 租约号=?", (租约号,)).fetchone()
         if not row:
             raise ValueError("无此租约")
+        if row["状态"] == "逾期":
+            raise ValueError("逾期租约不可心跳，须先处置回收匣")
         if row["状态"] not in ("生效中", "已续约", "待生效"):
             raise ValueError("当前状态不可心跳")
         if row["状态"] == "待生效":
             raise ValueError("请先激活租约再发心跳")
+        if 校验.是否到期(row["到期时刻"], 0):
+            raise ValueError("租约已过期，不可续约")
         心跳号 = f"hb-{uuid.uuid4().hex[:8]}"
         结果 = "失败" if 模拟失败 else "成功"
         延迟 = int(body.get("延迟毫秒") or 35)
@@ -60,6 +64,9 @@ def 发心跳(body: dict) -> dict:
         _留痕(conn, "心跳续约", 租约号, 结果)
         conn.commit()
         return 回报
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

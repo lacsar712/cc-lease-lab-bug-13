@@ -1,20 +1,29 @@
 from __future__ import annotations
 
 from app.db import 连接
-from app.services import 校验, 说明
+from app.services import 逾期账, 校验, 说明
+
+
+def _真逾期集合():
+    return {r["租约号"] for r in 逾期账.读真逾期()}
 
 
 def 跑一次() -> dict:
     conn = 连接()
     try:
         租约总数 = conn.execute("SELECT COUNT(*) FROM 租约").fetchone()[0]
-        生效 = conn.execute(
-            "SELECT COUNT(*) FROM 租约 WHERE 状态 IN ('生效中','已续约')"
-        ).fetchone()[0]
+        逾期号 = _真逾期集合()
+        宽限文 = 说明.租账规().get("心跳宽限分钟", "15")
+        try:
+            宽限 = int(宽限文)
+        except ValueError:
+            宽限 = 15
+        生效号 = 逾期账.真生效号(conn, 宽限)
+        生效 = len(生效号)
         待回收 = conn.execute("SELECT COUNT(*) FROM 回收匣 WHERE 状态='待回收'").fetchone()[0]
         池已占合计 = conn.execute("SELECT COALESCE(SUM(已占),0) FROM 资源池").fetchone()[0]
         占用按租约 = conn.execute(
-            "SELECT COUNT(*) FROM 租约 WHERE 状态 IN ('生效中','已续约','待生效')"
+            "SELECT COUNT(*) FROM 租约 WHERE 状态 IN ('生效中','已续约','待生效','逾期')"
         ).fetchone()[0]
         差异 = []
         if int(池已占合计) != int(占用按租约):
@@ -33,6 +42,20 @@ def 跑一次() -> dict:
         ).fetchall()
         if 待生效过期:
             差异.append("待生效但已过期: " + ",".join(r["租约号"] for r in 待生效过期))
+
+        逾期未标记 = 逾期账.逾期未标记(conn, 宽限)
+        if 逾期未标记:
+            差异.append("逾期未标记: " + ",".join(逾期未标记))
+        账实不符 = sorted(
+            r["租约号"]
+            for r in conn.execute(
+                "SELECT 租约号 FROM 租约 WHERE 状态='逾期'"
+            ).fetchall()
+            if r["租约号"] not in 逾期号
+        )
+        if 账实不符:
+            差异.append("逾期状态与逾期账不符: " + ",".join(账实不符))
+
         对齐 = len(差异) == 0
         结论 = "租账互证通过" if 对齐 else "租账互证发现差异"
         摘要 = "；".join(差异) if 差异 else "资源池占用与租约台账一致"
@@ -56,6 +79,8 @@ def 跑一次() -> dict:
             "是否全部对齐": 对齐,
             "租约总数": 租约总数,
             "生效中数": 生效,
+            "逾期未标记": sorted(逾期未标记),
+            "逾期账实不符": 账实不符,
             "待回收数": 待回收,
             "池已占合计": 池已占合计,
             "按租约计占用": 占用按租约,

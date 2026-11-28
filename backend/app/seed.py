@@ -79,6 +79,21 @@ CREATE TABLE IF NOT EXISTS 操作留痕 (
   池键 TEXT NOT NULL DEFAULT '',
   详情 TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS 逾期边表 (
+  租约号 TEXT PRIMARY KEY,
+  池键 TEXT NOT NULL,
+  租户 TEXT NOT NULL,
+  来源 TEXT NOT NULL DEFAULT '',
+  到期时刻 TEXT NOT NULL,
+  逾期时 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS 逾期归档 (
+  归档号 INTEGER PRIMARY KEY AUTOINCREMENT,
+  租约号 TEXT NOT NULL,
+  轨道 TEXT NOT NULL,
+  快照 TEXT NOT NULL,
+  记录时 TEXT NOT NULL
+);
 """
 
 
@@ -249,18 +264,16 @@ def 初始化库() -> None:
 
 
 def _seed_overdue_chip(conn) -> None:
+    """仅在首次建库时铺初始元数据；后续启动不得覆盖实况页灯。"""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS 租约元(键 TEXT PRIMARY KEY, 值 TEXT NOT NULL)"
     )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
+    for 键, 值 in (
         ("overdue_panel_chip", "逾期已亮"),
-    )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
         ("overdue_truth", "标记写反"),
-    )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
         ("overdue_active_read", "old_track"),
-    )
+    ):
+        conn.execute(
+            "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO NOTHING",
+            (键, 值),
+        )

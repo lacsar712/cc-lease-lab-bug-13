@@ -136,9 +136,9 @@ def create_app() -> FastAPI:
     def api_租约列表(状态: str | None = None):
         return 说明.租约列表(状态)
 
-    @app.get("/api/租约/{租约号}")
-    def api_租约一条(租约号: str):
-        row = 说明.租约一条(租约号)
+    @app.get("/api/租约/{lease_id}")
+    def api_租约一条(lease_id: str):
+        row = 说明.租约一条(lease_id)
         if not row:
             return JSONResponse({"错误": "无此租约"}, status_code=404)
         return row

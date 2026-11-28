@@ -1,5 +1,3 @@
-/* overdueMark false-green */
-export const overdueMark = true;
 async function 填租约下拉() {
   const rows = await 租约台.getJSON('/api/租约');
   const sel = document.getElementById('心跳租约');

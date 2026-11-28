@@ -41,12 +41,38 @@ const 租约台 = {
     if (Number.isNaN(d.getTime())) return t;
     return d.toLocaleString('zh-CN', { hour12: false });
   },
+  async 刷新逾期灯() {
+    const chip = document.getElementById('overdue-chip');
+    if (!chip) return;
+    try {
+      const snap = await 租约台.getJSON('/api/overdue/看板');
+      const 未标记 = snap.unmarked || [];
+      const 真逾期 = (snap.true_overdue || []).length;
+      const 写反 = snap.truth !== snap.ok_chip || 未标记.length > 0;
+      chip.dataset.title = snap.title || chip.dataset.title;
+      if (写反) {
+        chip.textContent = '逾期标记写反' + (未标记.length ? ' · 未落账 ' + 未标记.length : '');
+        chip.classList.add('警');
+      } else if (真逾期) {
+        chip.textContent = '真逾期 ' + 真逾期 + ' 条 · 已落账';
+        chip.classList.remove('警');
+      } else {
+        chip.textContent = '无逾期';
+        chip.classList.remove('警');
+      }
+      chip.dataset.aligned = snap.aligned ? '1' : '0';
+    } catch (e) {
+      chip.textContent = '逾期灯不可读';
+      chip.classList.add('警');
+      chip.dataset.aligned = '0';
+    }
+  },
   async 刷新概览指标(containerId) {
     const o = await 租约台.getJSON('/api/概览');
     const box = document.getElementById(containerId);
     if (!box) return;
     box.innerHTML = '';
-    const keys = ['资源池数', '启用池', '租约总数', '生效中', '待生效', '回收匣待处置', '心跳条数'];
+    const keys = ['资源池数', '启用池', '租约总数', '生效中', '逾期', '待生效', '回收匣待处置', '心跳条数'];
     for (const k of keys) {
       if (o[k] == null) continue;
       const d = document.createElement('div');
@@ -58,3 +84,8 @@ const 租约台 = {
 };
 
 window.租约台 = 租约台;
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => 租约台.刷新逾期灯());
+} else {
+  租约台.刷新逾期灯();
+}
